@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """OptiMouse: cursor accessibility settings for Omarchy/Hyprland."""
 import contextlib, fcntl, hashlib, json, os, re, shutil, struct, subprocess, sys, time, tempfile, threading
+# The Omarchy shell reloads a plugin whenever a file in its folder changes.
+sys.dont_write_bytecode=True
 from cursor_resizer import sized_theme, cursor_visible_height
 from pathlib import Path
 
@@ -10,16 +12,18 @@ SETTINGS=CONFIG/'settings.json'
 ICONS=HOME/'.local/share/icons'
 HYPR=HOME/'.config/hypr'
 PERSIST=HOME/'.local/state/omarchy/toggles/hypr/zz-optimouse.lua'
-PLUGIN_ID='io.github.robbieuk1.optimouse-shake'
-PLUGIN_DIR=HOME/'.config/omarchy/plugins'/PLUGIN_ID
-WIDGET_ID='io.github.robbieuk1.optimouse'
+PLUGIN_ID='io.github.robbieuk1.optimouse'
+PLUGIN_DIR=Path(__file__).resolve().parent
+HOOK=HOME/'.config/omarchy/hooks/theme-set.d/optimouse'
+DESKTOP=HOME/'.local/share/applications'/(PLUGIN_ID+'.desktop')
 SHELL_CONFIG=HOME/'.config/omarchy/shell.json'
 BRIDGE_PID=HOME/'.local/state/optimouse/bridge.pid'
 APPLY_LOCK=HOME/'.local/state/optimouse/apply.lock'
 THEME_COLORS=HOME/'.local/state/omarchy/current/theme/colors.toml'
-APP_VERSION='0.3.0'
-STYLES=('outline','filled')
-DEFAULT={'size':32,'color':'#71FACC','follow_theme':True,'style':'outline','shake':False,'shake_scale':2.2,'shake_max':160,'sensitivity':2.5,'bar_widget':True}
+APP_VERSION='0.4.0'
+APP_ICONS={'gilded':'Gilded','mint':'Mint','kinetic':'Kinetic'}
+DEFAULT={'size':32,'color':'#71FACC','follow_theme':True,'style':'outline','shake':False,'shake_scale':2.2,'shake_max':160,'sensitivity':2.5,'bar_widget':True,
+         'icon':'gilded','bar_app_icon':False}
 
 def run(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=8, **kwargs)
@@ -334,9 +338,49 @@ def place_widget():
     """
     try: layout=json.loads(SHELL_CONFIG.read_text())['bar']['layout']
     except (OSError,ValueError,KeyError,TypeError): layout={}
-    if any(isinstance(entry,dict) and entry.get('id')==WIDGET_ID
+    if any(isinstance(entry,dict) and entry.get('id')==PLUGIN_ID
            for section in layout.values() for entry in section): return
-    checked(['omarchy','bar','put',WIDGET_ID],'Top bar widget')
+    checked(['omarchy','bar','put',PLUGIN_ID],'Top bar widget')
+
+def icon_path(name):
+    return PLUGIN_DIR/'icons'/((name if name in APP_ICONS else DEFAULT['icon'])+'.png')
+
+def write_if_changed(path,text,mode=0o644):
+    if path.is_file() and path.read_text()==text: return
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(text)
+    path.chmod(mode)
+
+def integrate(data):
+    """Add the app launcher entry and the hook that follows theme changes."""
+    write_if_changed(HOOK,(PLUGIN_DIR/'hooks/optimouse').read_text(),0o755)
+    write_if_changed(DESKTOP,f'''[Desktop Entry]
+Type=Application
+Name=OptiMouse
+Comment=Pointer colour, size and shake to find for Omarchy
+Exec="{PLUGIN_DIR/'optimouse.py'}"
+Icon={icon_path(data['icon'])}
+Terminal=false
+Categories=Settings;Accessibility;
+StartupNotify=true
+StartupWMClass={PLUGIN_ID}
+''')
+
+def uninstall():
+    """Undo everything OptiMouse set up outside its plugin folder."""
+    for path in (HOOK,DESKTOP,PERSIST,SETTINGS,APPLY_LOCK,APPLY_LOCK.with_name('theme-change.log')):
+        path.unlink(missing_ok=True)
+    for version in ('gtk-3.0','gtk-4.0'):
+        path=HOME/'.config'/version/'settings.ini'
+        content=path.read_text() if path.exists() else ''
+        if 'gtk-cursor-theme-name=OptiMouse-' in content:
+            path.write_text(''.join(line for line in content.splitlines(True)
+                                    if not line.startswith('gtk-cursor-theme-')))
+    for key in ('cursor-theme','cursor-size'):
+        run(['gsettings','reset','org.gnome.desktop.interface',key])
+    # Omarchy's own cursor size, from its Hyprland environment defaults.
+    run(['hyprctl','setcursor','Adwaita','24'])
+    for theme in ICONS.glob('OptiMouse-*'): shutil.rmtree(theme)
 
 def apply(data):
     """Apply cursor settings; return phase durations for troubleshooting."""
@@ -390,7 +434,7 @@ def overlay_running():
         return False
 
 def diagnostics():
-    print('OptiMouse diagnostics; Hyprland 0.56')
+    print('OptiMouse',APP_VERSION,'diagnostics')
     for command in (['hyprctl','version'],['hyprctl','-j','cursorpos'],
                     ['gsettings','get','org.gnome.desktop.interface','cursor-theme'],
                     ['omarchy','plugin','list']):
@@ -400,7 +444,8 @@ def diagnostics():
             print(result.stdout[:900],result.stderr[:500])
         except Exception as error: print(str(error))
     print('Omarchy theme accent:',theme_accent())
-    print('Plugin path:',PLUGIN_DIR,'exists:',PLUGIN_DIR.exists())
+    print('Plugin path:',PLUGIN_DIR)
+    print('Theme hook:',HOOK,'exists:',HOOK.exists())
     print('Overlay bridge active:',overlay_running())
     print('Toggle path:',PERSIST,'exists:',PERSIST.exists())
 
@@ -426,6 +471,7 @@ def app_css(accent):
 
 CSS='''
 window { background: #000000; color: @text@; }
+scrolledwindow, viewport { background: transparent; }
 headerbar { background: #000000; border-bottom: 1px solid @card_border@; }
 label { color: @text@; }
 button { background: @button@; color: @text@; border: 1px solid @button_border@; border-radius: 10px; padding: 10px; }
@@ -441,25 +487,39 @@ check:checked, radio:checked { background: @accent@; border-color: @accent@; col
 def gui():
     import gi
     gi.require_version('Gtk','3.0')
-    from gi.repository import Gtk,Gdk,GLib
+    gi.require_version('GdkPixbuf','2.0')
+    from gi.repository import Gtk,Gdk,GdkPixbuf,GLib
+    # The window's app id, which ties it to the launcher entry and its icon.
+    GLib.set_prgname(PLUGIN_ID)
     import threading
 
     initial=read_settings()
     win=Gtk.Window(title='OptiMouse '+APP_VERSION)
-    win.set_default_size(625,665)
+    win.set_default_size(640,900)
     win.set_border_width(18)
     win.connect('destroy',Gtk.main_quit)
     provider=Gtk.CssProvider()
     provider.load_from_data(app_css(theme_accent()).encode())
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),provider,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12)
+    win.add(outer)
+    # Scrolls when the window is tiled shorter than the settings are.
+    scroller=Gtk.ScrolledWindow()
+    scroller.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+    outer.pack_start(scroller,True,True,0)
     root=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12)
-    win.add(root)
+    scroller.add(root)
 
     def label(value,style=None):
         item=Gtk.Label(label=value,xalign=0)
         if style: item.get_style_context().add_class(style)
         return item
+
+    def icon_image(name,size):
+        scale=win.get_scale_factor()
+        pixels=GdkPixbuf.Pixbuf.new_from_file_at_size(str(icon_path(name)),size*scale,size*scale)
+        return Gtk.Image.new_from_surface(Gdk.cairo_surface_create_from_pixbuf(pixels,scale,None))
 
     root.pack_start(label('OptiMouse  •  Pointer accessibility   v'+APP_VERSION,'heading'),False,False,2)
     normal=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
@@ -672,6 +732,24 @@ def gui():
     bar_widget=Gtk.CheckButton(label='Show OptiMouse in the top bar')
     bar_widget.set_active(initial['bar_widget'])
     bar_card.pack_start(bar_widget,False,False,0)
+    bar_app_icon=Gtk.CheckButton(label='Use the app icon there, instead of the pointer symbol')
+    bar_app_icon.set_active(initial['bar_app_icon'])
+    bar_card.pack_start(bar_app_icon,False,False,0)
+    bar_widget.connect('toggled',lambda *_: bar_app_icon.set_sensitive(bar_widget.get_active()))
+    bar_app_icon.set_sensitive(initial['bar_widget'])
+    bar_card.pack_start(label('App icon','heading'),False,False,0)
+    icon_row=Gtk.Box(spacing=18)
+    bar_card.pack_start(icon_row,False,False,0)
+    icon_buttons={}
+    for name,title in APP_ICONS.items():
+        button=Gtk.RadioButton.new_from_widget(next(iter(icon_buttons.values()),None))
+        contents=Gtk.Box(spacing=6)
+        contents.pack_start(icon_image(name,52),False,False,0)
+        contents.pack_start(Gtk.Label(label=title),False,False,0)
+        button.add(contents)
+        icon_buttons[name]=button
+        icon_row.pack_start(button,False,False,0)
+    icon_buttons.get(initial['icon'],icon_buttons[DEFAULT['icon']]).set_active(True)
 
     status=label('Ready. Use Apply settings to save cursor preferences.','hint')
     status.set_line_wrap(True)
@@ -679,7 +757,7 @@ def gui():
     status.set_max_width_chars(66)
     root.pack_start(status,False,False,0)
     row=Gtk.Box(spacing=10)
-    root.pack_end(row,False,False,0)
+    outer.pack_end(row,False,False,0)
     reset=Gtk.Button(label='Restore defaults')
     row.pack_start(reset,False,False,0)
     apply_btn=Gtk.Button(label='Apply settings')
@@ -691,13 +769,15 @@ def gui():
     breakdown=label('Timing: not measured yet', 'hint')
     breakdown.set_line_wrap(True)
     breakdown.set_max_width_chars(80)
-    root.pack_end(breakdown,False,False,3)
+    root.pack_start(breakdown,False,False,0)
 
     def collect():
         return {**read_settings(),'size':int(size.get_value()),'color':staged_colour(),
                 'follow_theme':follow.get_active(),'style':staged_style(),'shake':shake.get_active(),
                 'shake_max':int(shake_max.get_value()),
                 'bar_widget':bar_widget.get_active(),
+                'bar_app_icon':bar_app_icon.get_active(),
+                'icon':next(name for name,button in icon_buttons.items() if button.get_active()),
                 'sensitivity':levels[max(0,sensitivity.get_active())]}
 
     def apply_clicked(*_):
@@ -726,6 +806,7 @@ def gui():
             phases={}
             try:
                 theme,refreshed,phases=apply(options)
+                integrate(options)
                 if options['bar_widget']: place_widget()
                 message=f'Applied {options["size"]} px nominal cursor setting.'
                 if phases.get('resized'):
@@ -738,9 +819,7 @@ def gui():
                     message+=' Pointer refresh requested.'
                 else:
                     message+=' Overlay unavailable for refresh.'
-                if not PLUGIN_DIR.exists():
-                    message+=' Shake overlay not installed.'
-                elif not overlay_running():
+                if not overlay_running():
                     message+=' Shake overlay not running.'
             except Exception as error:
                 message='Unable to apply: '+str(error)
@@ -749,16 +828,14 @@ def gui():
         threading.Thread(target=worker,daemon=True).start()
 
     def preview_clicked(*_):
-        if not PLUGIN_DIR.exists():
-            status.set_text('Shake overlay is not installed. Run the updated one-line installer.')
-            return
         if not overlay_running():
-            status.set_text('Shake overlay is not running. Run: omarchy restart shell — then try Preview again.')
+            status.set_text('Shake overlay is not running. Run: omarchy plugin enable '+PLUGIN_ID)
             return
         options=collect()
         options['active_color']=active_color(options)
-        # Previewing the pointer shouldn't show or hide the bar widget.
-        options['bar_widget']=read_settings()['bar_widget']
+        # Previewing the pointer shouldn't change the bar widget or app icon.
+        saved_now=read_settings()
+        options.update({key:saved_now[key] for key in ('bar_widget','bar_app_icon','icon')})
         options['preview_token']=str(time.time_ns())
         try:
             write_settings(options)
@@ -771,6 +848,8 @@ def gui():
         follow.set_active(DEFAULT['follow_theme'])
         outlined.set_active(True)
         bar_widget.set_active(DEFAULT['bar_widget'])
+        bar_app_icon.set_active(DEFAULT['bar_app_icon'])
+        icon_buttons[DEFAULT['icon']].set_active(True)
         shake.set_active(DEFAULT['shake'])
         shake_max.set_value(DEFAULT['shake_max'])
         sensitivity.set_active(1)
@@ -792,6 +871,8 @@ if __name__=='__main__':
     elif len(sys.argv)>1 and sys.argv[1]=='--diagnose': diagnostics()
     elif len(sys.argv)>1 and sys.argv[1]=='--apply':
         print('Applied cursor theme:',apply(read_settings()))
+        integrate(read_settings())
+    elif len(sys.argv)>1 and sys.argv[1]=='--uninstall': uninstall()
     elif len(sys.argv)>1 and sys.argv[1]=='--theme-changed': theme_changed()
     elif len(sys.argv)>1 and sys.argv[1]=='--toggle-style': toggle_style()
     else: gui()

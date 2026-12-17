@@ -10,9 +10,12 @@ BarWidget {
   id: root
   moduleName: "io.github.robbieuk1.optimouse"
 
-  readonly property string app: Quickshell.env("HOME") + "/.local/share/optimouse/optimouse.py"
+  readonly property string app: decodeURIComponent(
+    String(Qt.resolvedUrl("optimouse.py")).replace(/^file:\/\//, ""))
   property bool shown: true
   property string pointerStyle: "outline"
+  property bool showAppIcon: false
+  property string appIcon: "gilded"
 
   visible: root.shown
   implicitWidth: root.shown ? button.implicitWidth : 0
@@ -27,6 +30,8 @@ BarWidget {
     }
     root.shown = settings.bar_widget !== false
     root.pointerStyle = settings.style === "filled" ? "filled" : "outline"
+    root.showAppIcon = settings.bar_app_icon === true
+    root.appIcon = ["gilded", "mint", "kinetic"].indexOf(settings.icon) >= 0 ? settings.icon : "gilded"
   }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -44,12 +49,26 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     text: root.pointerStyle === "filled" ? "󰇀" : "󰆿"
+    labelVisible: !root.showAppIcon
+    fixedWidth: root.vertical ? -1 : Commons.Style.bar.iconSlot
+    fixedHeight: root.vertical ? Commons.Style.bar.iconSlot : -1
     tooltipText: strings.t("tooltip." + root.pointerStyle)
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton)
         Quickshell.execDetached([root.app, "--toggle-style"])
       else
-        Quickshell.execDetached(["omarchy-launch-or-focus", "optimouse\\.py", "--", "uwsm-app", "--", root.app])
+        Quickshell.execDetached(["omarchy-launch-or-focus", "io\\.github\\.robbieuk1\\.optimouse", "--", "uwsm-app", "--", root.app])
+    }
+
+    Image {
+      visible: root.showAppIcon
+      anchors.centerIn: parent
+      width: Commons.Style.bar.iconCanvas
+      height: width
+      scale: button.pressScale
+      source: root.showAppIcon ? Qt.resolvedUrl("icons/" + root.appIcon + ".png") : ""
+      sourceSize: Qt.size(128, 128)
+      mipmap: true
     }
   }
 }

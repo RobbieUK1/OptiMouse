@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.robbieuk1.optimouse",
+  "name": "OptiMouse",
+  "version": "0.4.0",
+  "author": "RobbieUK1",
+  "license": "MIT",
+  "description": "Pointer size, colour and style that follow your Omarchy theme, with shake to find",
+  "homepage": "https://github.com/RobbieUK1/OptiMouse",
+  "repository": "https://github.com/RobbieUK1/OptiMouse",
+  "kinds": ["bar-widget", "service"],
+  "entryPoints": { "barWidget": "BarWidget.qml", "service": "Service.qml" },
+  "barWidget": {
+    "displayName": "OptiMouse",
+    "description": "Click for pointer settings; right-click to switch between filled and outlined",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

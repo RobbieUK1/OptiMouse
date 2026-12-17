@@ -73,7 +73,7 @@ class BarWidgetTests(unittest.TestCase):
 
     def test_widget_is_only_placed_when_missing(self):
         self.assertFalse(self.placed(
-            '{"bar":{"layout":{"left":[],"right":[{"id":"%s"}]}}}'%app.WIDGET_ID))
+            '{"bar":{"layout":{"left":[],"right":[{"id":"%s"}]}}}'%app.PLUGIN_ID))
         self.assertTrue(self.placed('{"bar":{"layout":{"right":[{"id":"other"}]}}}'))
         self.assertTrue(self.placed('{}'))
 
@@ -85,6 +85,31 @@ class BarWidgetTests(unittest.TestCase):
                  patch.object(app,"_apply") as apply:
                 app.toggle_style()
                 self.assertEqual(apply.call_args.args[0]["style"],after)
+
+
+class IntegrationTests(unittest.TestCase):
+    def test_launcher_entry_uses_chosen_icon_and_uninstall_removes_it(self):
+        with TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            gtk=home/".config/gtk-3.0/settings.ini"
+            gtk.parent.mkdir(parents=True)
+            gtk.write_text("[Settings]\ngtk-theme-name=X\ngtk-cursor-theme-name=OptiMouse-A\ngtk-cursor-theme-size=64\n")
+            theme=home/"icons/OptiMouse-A"
+            theme.mkdir(parents=True)
+            (home/"icons/Other").mkdir()
+            with patch.multiple(app,HOME=home,HOOK=home/"hooks/optimouse",DESKTOP=home/"apps/o.desktop",
+                                PERSIST=home/"p.lua",SETTINGS=home/"s.json",APPLY_LOCK=home/"lock",
+                                ICONS=home/"icons"), patch.object(app,"run"):
+                for icon in app.APP_ICONS:
+                    app.integrate({**app.DEFAULT,"icon":icon})
+                    self.assertIn(f"Icon={app.PLUGIN_DIR}/icons/{icon}.png\n",app.DESKTOP.read_text())
+                    self.assertTrue(app.icon_path(icon).is_file())
+                self.assertEqual(app.icon_path("../x"),app.icon_path("gilded"))
+                self.assertTrue(app.HOOK.stat().st_mode & 0o100)
+                app.uninstall()
+                self.assertFalse(app.HOOK.exists() or app.DESKTOP.exists() or theme.exists())
+                self.assertTrue((home/"icons/Other").exists())
+                self.assertEqual(gtk.read_text(),"[Settings]\ngtk-theme-name=X\n")
 
 
 class AppColourTests(unittest.TestCase):

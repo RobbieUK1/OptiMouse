@@ -15,7 +15,7 @@ import Quickshell.Wayland
 Item {
   id: root
 
-  readonly property string pluginId: "io.github.robbieuk1.optimouse-shake"
+  readonly property string pluginId: "io.github.robbieuk1.optimouse"
   readonly property string shellConfigPath: Quickshell.env("HOME") + "/.config/optimouse/settings.json"
   readonly property string bridgePath: decodeURIComponent(
     String(Qt.resolvedUrl("cursor-bridge.py")).replace(/^file:\/\//, ""))

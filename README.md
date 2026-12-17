@@ -1,79 +1,97 @@
 # OptiMouse for Omarchy
 
-## ⬇️ Install OptiMouse — version 0.3.0
+## ⬇️ Install OptiMouse — version 0.4.0
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/RobbieUK1/OptiMouse/main/install.sh)"
+omarchy plugin add https://github.com/RobbieUK1/OptiMouse.git --enable
 ```
 
-OptiMouse is a GTK application, coloured with your theme's accent, for controlling mouse-pointer appearance and shake-to-find on **Omarchy / Hyprland 0.56**.
+Then click the pointer icon in the top bar to open OptiMouse, and press **Apply settings**.
 
-OptiMouse 0.3.0 and later restarts its window by itself when updated; close older versions first. Launch **OptiMouse** from the Omarchy application menu after installation.
+![OptiMouse: pointer sizing, theme colour, top bar widget and shake to find](preview.png)
+
+OptiMouse controls the size, colour and style of the mouse pointer on **Omarchy / Hyprland**. It follows your theme's accent colour, and enlarges the pointer when you shake the mouse so that you can find it.
 
 ## Controls
 
-- **Normal pointer size (16–128 px), visually calibrated in v0.2.8:** For XCursor themes, OptiMouse prepares real raster artwork at the requested nominal size. It now measures the *visible arrow* by its non-transparent pixels and compensates for transparent padding and mismatch between the theme's nominal size and its actual graphic height. The preparation status and Apply confirmation report the arrow artwork's measured pixel height, so you can compare it with the slider number. At **100% monitor scale**, the visible arrow should approximately follow that number (typically within a pixel or two); monitor scaling and application-supplied cursors can still make the on-screen result differ. The generated theme contains only the selected nominal size while the original source files remain untouched. Shapes, animation delays, and proportionally scaled hotspots are preserved. The work is cached and preloaded; no change happens until **Apply settings** is pressed. Large nearest-neighbour-scaled cursors may be pixelated, and hyprcursor-only themes do not currently use this raster process. GTK3/GTK4 settings and GSettings are synchronised following the approach of [taxin-404's Cursor Style plugin](https://github.com/taxin-404/oma-cursor-style).
-- **Follow Omarchy theme colour:** The normal and shake pointers use the current Omarchy theme's accent colour, and are recoloured automatically when the theme changes (through a `theme-set` hook). Automatic changes start once settings have been applied for the first time.
-- **Pointer colour:** With **Follow Omarchy theme colour** switched off, both pointers use the colour chosen here.
-- **Pointer style:** **Filled** draws the pointer body in the colour, with a black or white outline for contrast. **Outlined** draws a dark pointer with its outline in the colour.
-- **Show OptiMouse in the top bar:** Shows or hides the top bar widget. Its pointer icon is solid or hollow to match the pointer style. Click it to open OptiMouse; right-click it to switch between filled and outlined. Hidden, it keeps its place on the bar. Move it with `omarchy bar move io.github.robbieuk1.optimouse --section left`.
-- **Shake to find:** Enable the switch and click Apply. The integrated Quickshell service draws a **temporary, smooth vector pointer overlay** (32–256 px) that grows with shaking, holds briefly, and shrinks. It has the same colour and style as the normal pointer. It uses a cursor bridge and no repeated `hyprctl setcursor` calls during animation.
-- **Shake sensitivity:** Light, Medium, Hard.
-- **Preview enlarged pointer:** Triggers the overlay's grow/hold/shrink animation independently of shake detection, to help determine whether the service is working.
-- **Preload colour without applying (v0.2.6):** When you choose a custom colour, OptiMouse generates its cursor theme on a background thread and displays **Preparing…** then **Ready**. It does **not** call Hyprland, change the pointer or save the setting until **Apply settings** is clicked. Apply reuses the completed theme; if preparation is still running, Apply safely waits for it, avoiding duplicate generation. The existing 32-bit colour optimisation and completed-theme cache remain in place.
-- **Apply feedback:** A prominent `Apply time: X.XX s` label beside the Apply button, with a breakdown for Theme, Save, Hyprland, GTK and Preview phases. This helps pinpoint slow operations without modifying Shake to Find. The application version is shown in the title. You can check the installed version with `~/.local/share/optimouse/optimouse.py --version`.
+- **Normal pointer size (16–128 px):** The number is the height of the arrow you see. OptiMouse measures the arrow itself, so padding in the cursor artwork doesn't make it smaller than you asked for. That is at 100% display scale; some apps draw cursors of their own.
+- **Follow Omarchy theme colour:** The normal and shake pointers use the theme's accent colour, and change when the theme does. Switch it off to choose your own **Pointer colour**.
+- **Pointer style:** **Filled** draws the pointer in the colour, with a black or white outline for contrast. **Outlined** draws a dark pointer with its outline in the colour.
+- **Shake to find:** Shaking the mouse draws a larger pointer, 32–256 px, that shrinks back when you stop. Sensitivity can be Light, Medium or Hard, and **Preview enlarged pointer** shows it without shaking.
+- **Show OptiMouse in the top bar:** The icon is solid or hollow to match the pointer style. Click it to open OptiMouse; right-click it to switch between filled and outlined. Hidden, it keeps its place on the bar. It can show the app icon instead of the pointer symbol.
+- **App icon:** Choose Gilded, Mint or Kinetic for the app launcher and the window.
 
-**Important:** Normal pointer size and shake overlay maximum size are *different controls*. The newly generated normal-cursor sizes are experimental and must be tested on a live Hyprland session. The shake overlay remains the proven visual enlargement solution and has not been modified.
+| Gilded | Mint | Kinetic |
+| --- | --- | --- |
+| <img src="icons/gilded.png" width="96" alt="Gilded icon"> | <img src="icons/mint.png" width="96" alt="Mint icon"> | <img src="icons/kinetic.png" width="96" alt="Kinetic icon"> |
 
-## Integration
+Nothing changes until you press **Apply settings**. The one exception is the widget's right-click, which applies straight away.
 
-The installer creates:
-- `~/.local/share/optimouse/optimouse.py` (GTK app)
-- `~/.local/share/optimouse/cursor_resizer.py` (standard-library XCursor raster sizing)
-- `~/.local/share/optimouse/plugin/` (Quickshell shake overlay)
-- `~/.config/omarchy/plugins/io.github.robbieuk1.optimouse-shake` (plugin symlink)
-- `~/.config/omarchy/plugins/io.github.robbieuk1.optimouse` (top bar widget symlink)
-- `~/.config/omarchy/hooks/theme-set.d/optimouse` (recolours the pointer on theme changes)
-- `~/.local/share/applications/optimouse.desktop` (application menu entry)
-- `~/.config/optimouse/settings.json` (settings; preserved across upgrades)
+## Screenshots
 
-Note: OptiMouse no longer issues a separate hide/show pair from the GTK app to refresh the normal cursor, because that approach did not resolve the delayed colour change. Instead Apply sends the same `preview_token` request as the confirmed-working Preview button. If the overlay is unavailable, Apply still saves normal cursor settings; the user can retry Preview later.
+![Pointer sizes from 16 to 128 px](assets/01-calibrated-sizing.png)
+![Shake to find](assets/02-shake-to-find.png)
+![Following the Omarchy theme, filled and outlined](assets/03-theme-sync-styles.png)
 
-The cursor persistence file is `~/.local/state/omarchy/toggles/hypr/zz-optimouse.lua`, following the approach used by [oxhenri.mouse](https://github.com/Dev-Herni/oxhenri.mouse). It doesn't edit Omarchy's main Hyprland config or Omarchroma's files.
+<img src="assets/04-custom-colour.png" width="480" alt="A custom pointer colour">
 
-The old `optimouse-shake.service` polling helper is disabled by the installer. The new plugin receives pointer positions over a Hyprland Unix socket and draws the overlay through Quickshell.
+## Update
 
-If another mouse-settings plugin applies different cursor overrides after OptiMouse, the latest setting may take precedence. Omarchroma chiefly synchronizes application colour schemes and doesn't appear to set cursor size itself.
+```bash
+omarchy plugin update io.github.robbieuk1.optimouse
+```
+
+An open OptiMouse window restarts itself after an update.
+
+### From version 0.3.0 or earlier
+
+Those versions were installed by a script. Remove their files first, then install as above. Your settings are kept.
+
+```bash
+omarchy plugin disable io.github.robbieuk1.optimouse-shake
+omarchy plugin disable io.github.robbieuk1.optimouse
+rm -f ~/.config/omarchy/plugins/io.github.robbieuk1.optimouse{,-shake}
+rm -rf ~/.local/share/optimouse ~/.local/share/applications/optimouse.desktop
+```
+
+## Remove
+
+The first command puts the normal pointer back and deletes everything OptiMouse created outside its own folder. The second removes the plugin.
+
+```bash
+~/.config/omarchy/plugins/io.github.robbieuk1.optimouse/optimouse.py --uninstall
+omarchy plugin remove io.github.robbieuk1.optimouse
+```
+
+## What it changes on your system
+
+Installing only adds the plugin folder. Pressing **Apply settings** writes these, all in your home folder:
+
+- `~/.config/optimouse/settings.json`: your OptiMouse settings
+- `~/.local/share/icons/OptiMouse-*`: the cursor themes it draws; the original theme is not changed
+- `~/.local/state/omarchy/toggles/hypr/zz-optimouse.lua`: the cursor theme and size for your next login
+- The cursor theme and size in GSettings and in the GTK 3 and GTK 4 `settings.ini`; other settings there are left alone
+- `~/.config/omarchy/hooks/theme-set.d/optimouse`: recolours the pointer when the theme changes
+- `~/.local/share/applications/io.github.robbieuk1.optimouse.desktop`: the app launcher entry
+- `~/.local/state/optimouse/`: a process id, a lock and a log
+
+OptiMouse makes no network connections and needs no administrator rights. To notice a shake, the plugin reads the pointer's position from Hyprland's local socket while it is enabled; it stores none of it.
+
+## Dependencies
+
+Python 3, GTK 3 and `python-gobject`, all part of a standard Omarchy install. It draws from the Adwaita cursor theme. Cursor themes with only hyprcursor artwork are not used as a source.
 
 ## Troubleshooting
 
 ```bash
-~/.local/share/optimouse/optimouse.py --diagnose
-omarchy plugin list
+~/.config/omarchy/plugins/io.github.robbieuk1.optimouse/optimouse.py --diagnose
 ```
 
-If Preview does not animate, first check that `io.github.robbieuk1.optimouse-shake` is enabled. Depending on shell version, the Quickshell service may need a shell restart:
+If the preview doesn't animate, check that the plugin is enabled with `omarchy plugin list`, then run `omarchy restart shell`. If another tool also sets the cursor, the last one to do so wins.
 
-```bash
-omarchy restart shell
-```
+## Licence and credits
 
-## Verification
+MIT; see [LICENSE](LICENSE).
 
-A GitHub Actions workflow checks Python syntax, installer syntax and plugin manifest/wiring. The overlay and cursor appearance still require a live Omarchy desktop test.
-
-## Credits
-
-The Quickshell overlay files are adapted from [Gabriel Rocha's Omarchy Big Cursor plugin](https://github.com/gabrielforster/omarchy-big-cursor), licensed MIT. The adapted service, bridge and vector cursor retain its MIT licence in `plugin/LICENSE`.
-
-The shake algorithm was also compared with [Big Cursor for Windows](https://github.com/RobbieUK1/big-cursor-windows), which itself ports the original Omarchy behaviour.
-
-The cursor persistence approach was informed by [oxhenri.mouse](https://github.com/Dev-Herni/oxhenri.mouse), MIT licensed.
-
-## Upgrade recovery
-
-Before replacing an existing app, the installer saves a copy as `optimouse.py.previous` when that file exists. If an update fails, restore it with:
-
-```bash
-cp ~/.local/share/optimouse/optimouse.py.previous ~/.local/share/optimouse/optimouse.py
-```
+- The shake overlay (`Service.qml`, `CursorArrow.qml` and `cursor-bridge.py`) is adapted from [Gabriel Rocha's Omarchy Big Cursor](https://github.com/gabrielforster/omarchy-big-cursor), MIT.
+- Saving the cursor through Omarchy's toggles was informed by [oxhenri.mouse](https://github.com/Dev-Herni/oxhenri.mouse), MIT, and the GTK settings by [oma-cursor-style](https://github.com/taxin-404/oma-cursor-style).

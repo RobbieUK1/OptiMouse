@@ -10,10 +10,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate Python
-        run: python3 -m py_compile optimouse.py cursor_resizer.py plugin/cursor-bridge.py
+        run: python3 -m py_compile optimouse.py cursor_resizer.py cursor-bridge.py
       - name: Verify application version and standalone timing label
         run: |
-          python3 optimouse.py --version | grep -x 'OptiMouse 0.3.0'
+          python3 optimouse.py --version | grep -x 'OptiMouse 0.4.0'
           python3 - <<'PY'
           from pathlib import Path
           source=Path('optimouse.py').read_text()
@@ -47,33 +47,28 @@ jobs:
           PY
       - name: Test optimized colour, preparation races and GTK settings
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
-      - name: Validate installer
-        run: bash -n install.sh && bash -n hooks/optimouse
+      - name: Validate theme hook
+        run: bash -n hooks/optimouse
       - name: Validate plugin manifest
         run: |
-          python3 -m json.tool plugin/manifest.json
-          python3 -m json.tool widget/manifest.json
-          python3 -m json.tool widget/i18n/en.json
+          python3 -m json.tool manifest.json
+          python3 -m json.tool i18n/en.json
       - name: Check expected service wiring
         run: |
           python3 - <<'PY'
           import json
           from pathlib import Path
-          manifest=json.loads(Path("plugin/manifest.json").read_text())
+          manifest=json.loads(Path("manifest.json").read_text())
           assert manifest["entryPoints"]["service"]=="Service.qml"
-          assert manifest["id"]=="io.github.robbieuk1.optimouse-shake"
-          service=Path("plugin/Service.qml").read_text()
+          assert manifest["id"]=="io.github.robbieuk1.optimouse"
+          assert all(Path(entry).is_file() for entry in manifest["entryPoints"].values())
+          assert f"APP_VERSION='{manifest['version']}'" in Path("optimouse.py").read_text()
+          assert f"version {manifest['version']}" in Path("README.md").read_text()
+          service=Path("Service.qml").read_text()
           for required in ('settings.json','preview_token','shake_max','active_color','pointerStyle','CursorArrow','cursor hide'):
               assert required in service, required
           assert "omarchroma" not in Path("optimouse.py").read_text().lower()
-          installer=Path("install.sh").read_text()
-          assert 'install -m644 "$STAGING/cursor_resizer.py" "$APP/cursor_resizer.py"' in installer
-          assert 'omarchy hook install theme-set "$STAGING/optimouse"' in installer
           assert "--theme-changed" in Path("hooks/optimouse").read_text()
-          assert 'omarchy plugin enable "$PLUGIN_ID"' in installer
-          assert 'omarchy plugin enable "$PLUGIN_ID" --yes' not in installer
-          assert 'omarchy plugin list --json' in installer
-          assert '.enabled == true' in installer
           assert '"filled" ? partner : root.selectedColor' in service
           assert "root.cursorStroke = parts[2]" not in service
           assert "interval: 100" in service
