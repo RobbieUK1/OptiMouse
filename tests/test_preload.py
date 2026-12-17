@@ -23,7 +23,7 @@ class PreparationTests(unittest.TestCase):
             release=threading.Event()
             calls=[]
 
-            def recolour(content, rgb):
+            def recolour(content, rgb, style):
                 calls.append(rgb)
                 entered.set()
                 if not release.wait(5):
@@ -58,7 +58,7 @@ class PreparationTests(unittest.TestCase):
             theme,preview,timings=app.apply(opts)
         self.assertEqual(theme,"OptiMouse-Sized-OptiMouse-123456-52")
         self.assertFalse(preview)
-        prepare.assert_called_once_with(opts)
+        prepare.assert_called_once_with({**opts,"active_color":"#123456"})
         self.assertEqual(timings['resized'],1.0)
         self.assertIn("theme",timings)
 

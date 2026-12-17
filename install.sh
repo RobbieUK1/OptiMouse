@@ -7,6 +7,8 @@ CACHE_BUST="$(date +%s%N)"
 APP="$HOME/.local/share/optimouse"
 PLUGIN_ID="io.github.robbieuk1.optimouse-shake"
 PLUGIN_LINK="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
+WIDGET_ID="io.github.robbieuk1.optimouse"
+WIDGET_LINK="$HOME/.config/omarchy/plugins/$WIDGET_ID"
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 
@@ -21,10 +23,17 @@ echo "Downloading OptiMouse and shake overlay…"
 curl -fsSL "$BASE/optimouse.py?install=$CACHE_BUST" -o "$STAGING/optimouse.py"
 curl -fsSL "$BASE/cursor_resizer.py?install=$CACHE_BUST" -o "$STAGING/cursor_resizer.py"
 python3 -m py_compile "$STAGING/optimouse.py" "$STAGING/cursor_resizer.py" || { echo "Python syntax check failed; old installation untouched." >&2; exit 1; }
+curl -fsSL "$BASE/hooks/optimouse?install=$CACHE_BUST" -o "$STAGING/optimouse"
+bash -n "$STAGING/optimouse"
 mkdir -p "$STAGING/plugin"
 for file in manifest.json Service.qml CursorArrow.qml cursor-bridge.py LICENSE; do
   curl -fsSL "$BASE/plugin/$file?install=$CACHE_BUST" -o "$STAGING/plugin/$file"
 done
+mkdir -p "$STAGING/widget/i18n"
+for file in manifest.json BarWidget.qml i18n/en.json; do
+  curl -fsSL "$BASE/widget/$file?install=$CACHE_BUST" -o "$STAGING/widget/$file"
+done
+python3 -m json.tool "$STAGING/widget/manifest.json" >/dev/null
 python3 -m py_compile "$STAGING/plugin/cursor-bridge.py"
 python3 -m json.tool "$STAGING/plugin/manifest.json" >/dev/null
 
@@ -44,6 +53,13 @@ for file in manifest.json Service.qml CursorArrow.qml LICENSE; do
   install -m644 "$STAGING/plugin/$file" "$APP/plugin/$file"
 done
 install -m755 "$STAGING/plugin/cursor-bridge.py" "$APP/plugin/cursor-bridge.py"
+for file in manifest.json BarWidget.qml i18n/en.json; do
+  install -Dm644 "$STAGING/widget/$file" "$APP/widget/$file"
+done
+
+# Recolour the pointer whenever the Omarchy theme changes.
+omarchy hook install theme-set "$STAGING/optimouse" \
+  || echo "Warning: theme hook not installed; the pointer will not follow theme changes." >&2
 
 cat > "$HOME/.local/share/applications/optimouse.desktop" <<EOF
 [Desktop Entry]
@@ -70,6 +86,14 @@ else
   echo "Warning: $PLUGIN_LINK exists and points elsewhere. Shake overlay not replaced." >&2
 fi
 
+# Only a first install puts the widget on the bar, so that removing it from the
+# bar survives updates.
+NEW_WIDGET=0
+if [[ ! -e "$WIDGET_LINK" && ! -L "$WIDGET_LINK" ]]; then
+  ln -s "$APP/widget" "$WIDGET_LINK"
+  NEW_WIDGET=1
+fi
+
 if command -v omarchy-shell >/dev/null; then
   omarchy-shell shell rescanPlugins || echo "Warning: shell plugin rescan failed." >&2
 fi
@@ -83,15 +107,15 @@ if command -v omarchy >/dev/null && command -v omarchy-shell >/dev/null; then
   omarchy-shell shell rescanPlugins >/dev/null || true
   discovered=0
   for (( attempt=0; attempt<40; attempt++ )); do
-    if omarchy plugin list --json 2>/dev/null | jq -e --arg id "$PLUGIN_ID" \
-        'any(.[]; .id == $id)' >/dev/null 2>&1; then
+    if omarchy plugin list --json 2>/dev/null | jq -e --arg id "$PLUGIN_ID" --arg widget "$WIDGET_ID" \
+        'any(.[]; .id == $id) and any(.[]; .id == $widget)' >/dev/null 2>&1; then
       discovered=1
       break
     fi
     sleep 0.05
   done
   if (( ! discovered )); then
-    echo "ERROR: Omarchy did not discover the shake plugin; check the plugin directory and shell logs." >&2
+    echo "ERROR: Omarchy did not discover the OptiMouse plugins; check the plugin directory and shell logs." >&2
     exit 1
   fi
 
@@ -105,6 +129,11 @@ if command -v omarchy >/dev/null && command -v omarchy-shell >/dev/null; then
       'any(.[]; .id == $id and .enabled == true)' >/dev/null; then
     echo "ERROR: Plugin was discovered but is not enabled." >&2
     exit 1
+  fi
+
+  if (( NEW_WIDGET )); then
+    omarchy bar put "$WIDGET_ID" \
+      || echo "Warning: top bar widget not added. Run 'omarchy bar put $WIDGET_ID' manually." >&2
   fi
 
   echo "Shake plugin confirmed enabled; restarting Omarchy shell to activate the service…"

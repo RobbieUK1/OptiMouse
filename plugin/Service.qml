@@ -23,7 +23,9 @@ Item {
   // Settings are read from ~/.config/optimouse/settings.json,
   // updated by the OptiMouse GTK settings app.
   property bool shakeEnabled: true
-  property bool followTheme: true
+  property string pointerStyle: "outline"
+  // The colour in use: the Omarchy theme's accent or the chosen colour,
+  // resolved by the OptiMouse app.
   property string selectedColor: "#71FACC"
   property string lastPreviewToken: ""
   property bool settingsLoaded: false
@@ -55,9 +57,9 @@ Item {
   property color cursorFill: "#101010"
   property color cursorStroke: "#71FACC"
 
-  // Always use OptiMouse's selected colour on the enlarged arrow's outline.
-  // The ordinary cursor can still follow the desktop theme independently.
-  function contrastFill(hex) {
+  // The partner colour for the part of the arrow that isn't the selected
+  // colour: its body when outlined, its outline when filled.
+  function contrastColor(hex) {
     var r = parseInt(hex.slice(1, 3), 16)
     var g = parseInt(hex.slice(3, 5), 16)
     var b = parseInt(hex.slice(5, 7), 16)
@@ -116,11 +118,12 @@ Item {
     root.holdMs = Math.round(root.numberSetting(entry, "holdMs", 500, 0, 10000))
     root.shrinkMs = Math.round(root.numberSetting(entry, "shrinkMs", 350, 16, 5000))
     root.shakeEnabled = entry.shake === undefined ? false : Boolean(entry.shake)
-    root.followTheme = entry.follow_theme === undefined ? true : Boolean(entry.follow_theme)
-    var chosen = String(entry.color || "#71FACC")
+    root.pointerStyle = entry.style === "filled" ? "filled" : "outline"
+    var chosen = String(entry.active_color || entry.color || "#71FACC")
     root.selectedColor = /^#[0-9A-Fa-f]{6}$/.test(chosen) ? chosen : "#71FACC"
-    root.cursorFill = root.contrastFill(root.selectedColor)
-    root.cursorStroke = root.selectedColor
+    var partner = root.contrastColor(root.selectedColor)
+    root.cursorFill = root.pointerStyle === "filled" ? root.selectedColor : partner
+    root.cursorStroke = root.pointerStyle === "filled" ? partner : root.selectedColor
     var nextPreview = String(entry.preview_token || "")
     if (!root.settingsLoaded) {
       root.lastPreviewToken = nextPreview

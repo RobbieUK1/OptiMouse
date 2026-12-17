@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """OptiMouse: cursor accessibility settings for Omarchy/Hyprland."""
-import hashlib, json, os, re, shutil, struct, subprocess, sys, time, tempfile, threading
+import contextlib, fcntl, hashlib, json, os, re, shutil, struct, subprocess, sys, time, tempfile, threading
 from cursor_resizer import sized_theme, cursor_visible_height
 from pathlib import Path
 
@@ -12,9 +12,14 @@ HYPR=HOME/'.config/hypr'
 PERSIST=HOME/'.local/state/omarchy/toggles/hypr/zz-optimouse.lua'
 PLUGIN_ID='io.github.robbieuk1.optimouse-shake'
 PLUGIN_DIR=HOME/'.config/omarchy/plugins'/PLUGIN_ID
+WIDGET_ID='io.github.robbieuk1.optimouse'
+SHELL_CONFIG=HOME/'.config/omarchy/shell.json'
 BRIDGE_PID=HOME/'.local/state/optimouse/bridge.pid'
-APP_VERSION='0.2.8'
-DEFAULT={'size':32,'color':'#71FACC','follow_theme':True,'shake':False,'shake_scale':2.2,'shake_max':160,'sensitivity':2.5}
+APPLY_LOCK=HOME/'.local/state/optimouse/apply.lock'
+THEME_COLORS=HOME/'.local/state/omarchy/current/theme/colors.toml'
+APP_VERSION='0.3.0'
+STYLES=('outline','filled')
+DEFAULT={'size':32,'color':'#71FACC','follow_theme':True,'style':'outline','shake':False,'shake_scale':2.2,'shake_max':160,'sensitivity':2.5,'bar_widget':True}
 
 def run(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=8, **kwargs)
@@ -35,6 +40,29 @@ def write_settings(data):
     finally:
         if os.path.exists(name): os.unlink(name)
 
+def theme_accent():
+    """The current Omarchy theme's accent as #RRGGBB, or None if unavailable."""
+    value=''
+    if shutil.which('omarchy-theme-color'):
+        try: value=run(['omarchy-theme-color','accent']).stdout.strip()
+        except (OSError,subprocess.TimeoutExpired): pass
+    if not re.fullmatch(r'#[0-9A-Fa-f]{6}',value):
+        try: found=re.search(r'^\s*accent\s*=\s*["\'](#[0-9A-Fa-f]{6})["\']',
+                             THEME_COLORS.read_text(),re.M)
+        except OSError: found=None
+        if not found: return None
+        value=found.group(1)
+    return value.upper()
+
+def active_color(data):
+    """The colour actually drawn: the theme's accent, or the chosen one."""
+    return (theme_accent() if data['follow_theme'] else None) or data['color']
+
+def contrast_color(rgb):
+    """Partner colour for a filled pointer; matches contrastColor in Service.qml."""
+    r,g,b=rgb
+    return (255,255,255) if r*0.2126+g*0.7152+b*0.0722<115 else (16,16,16)
+
 def base_theme():
     for name in ('Adwaita','default','Bibata-Modern-Classic','breeze_cursors'):
         for root in (Path('/usr/share/icons'), ICONS, HOME/'.icons'):
@@ -42,13 +70,31 @@ def base_theme():
             if p.is_dir() and any(p.iterdir()): return p
     raise RuntimeError('No system XCursor theme found. Install adwaita-cursors.')
 
-def tint_xcursor(raw, rgb):
-    """Recolour light cursor pixels while retaining shadows, antialiasing and animations."""
+def outline_pixel(b,g,r,a,rgb):
+    """Give the light outline the colour; the dark body and shadow stay."""
+    tr,tg,tb=rgb
+    lum=(r*299+g*587+b*114)//1000
+    w=min(1,max(0,(lum-35))/220)
+    return round(b*(1-w)+tb*w),round(g*(1-w)+tg*w),round(r*(1-w)+tr*w)
+
+def filled_pixel(b,g,r,a,rgb):
+    """Give the dark body the colour and the light outline a contrasting one.
+
+    XCursor colours are premultiplied by alpha. Dark pixels that are not opaque
+    are the drop shadow rather than the body, so they stay black.
+    """
+    light=min(1,(r*299+g*587+b*114)/1000/a)
+    body=(1-light)*max(0,(a-200)/55)
+    return tuple(min(a,round(a/255*(fill*body+edge*light)))
+                 for fill,edge in reversed(list(zip(rgb,contrast_color(rgb)))))
+
+def tint_xcursor(raw, rgb, style='outline'):
+    """Recolour a cursor while retaining shadows, antialiasing and animations."""
+    recolour=filled_pixel if style=='filled' else outline_pixel
     data=bytearray(raw)
     if len(data)<16 or data[:4]!=b'Xcur': return raw
     _,_,n=struct.unpack_from('<III',data,4)
     if n>10000: return raw
-    tr,tg,tb=rgb
     # Cursor artwork reuses a small palette of opaque/antialiased RGB values.
     # Cache each recolour once instead of recalculating luminance and mixing
     # three channels for every pixel in every animation frame.
@@ -75,12 +121,8 @@ def tint_xcursor(raw, rgb):
                 tinted=palette.get(value)
                 if tinted is None:
                     b,g,r=value & 255,(value >> 8) & 255,(value >> 16) & 255
-                    lum=(r*299+g*587+b*114)//1000
-                    w=min(1,max(0,(lum-35))/220)
-                    tinted=((value & 0xff000000)
-                            | round(b*(1-w)+tb*w)
-                            | (round(g*(1-w)+tg*w) << 8)
-                            | (round(r*(1-w)+tr*w) << 16))
+                    b,g,r=recolour(b,g,r,value >> 24,rgb)
+                    tinted=(value & 0xff000000) | b | (g << 8) | (r << 16)
                     palette[value]=tinted
                 pixels[index]=tinted
             pixels.release()
@@ -91,14 +133,10 @@ def tint_xcursor(raw, rgb):
                 if data[j+3]==0:
                     continue
                 b,g,r=data[j],data[j+1],data[j+2]
-                key=(b,g,r)
+                key=(b,g,r,data[j+3])
                 tinted=palette.get(key)
                 if tinted is None:
-                    lum=(r*299+g*587+b*114)//1000
-                    w=min(1,max(0,(lum-35))/220)
-                    tinted=(round(b*(1-w)+tb*w),
-                            round(g*(1-w)+tg*w),
-                            round(r*(1-w)+tr*w))
+                    tinted=recolour(*key,rgb)
                     palette[key]=tinted
                 data[j],data[j+1],data[j+2]=tinted
     return bytes(data)
@@ -112,9 +150,10 @@ def source_signature(source):
     payload=json.dumps(sorted(entries),separators=(',',':')).encode()
     return hashlib.sha256(payload).hexdigest()
 
-def create_theme(color):
+def create_theme(color, style='outline'):
     source=base_theme()
-    target=ICONS/('OptiMouse-'+color.lstrip('#').upper())
+    target=ICONS/('OptiMouse-'+color.lstrip('#').upper()
+                  +('-Filled' if style=='filled' else ''))
     dst=target/'cursors'
     stamp=target/'.optimouse-cache.json'
     signature=source_signature(source)
@@ -143,9 +182,9 @@ def create_theme(color):
             link=os.readlink(entry)
             if not os.path.isabs(link): output.symlink_to(link)
             else:
-                try: output.write_bytes(tint_xcursor(entry.resolve().read_bytes(),rgb))
+                try: output.write_bytes(tint_xcursor(entry.resolve().read_bytes(),rgb,style))
                 except OSError: pass
-        elif entry.is_file(): output.write_bytes(tint_xcursor(entry.read_bytes(),rgb))
+        elif entry.is_file(): output.write_bytes(tint_xcursor(entry.read_bytes(),rgb,style))
     (target/'index.theme').write_text('[Icon Theme]\nName=OptiMouse Custom\nComment=Cursor palette generated by OptiMouse\nInherits=Adwaita\n')
     stamp.write_text(json.dumps({'version':1,'source':str(source),'signature':signature})+'\n')
     return target.name
@@ -153,10 +192,10 @@ def create_theme(color):
 
 _THEME_BUILD_LOCK=threading.Lock()
 
-def prepare_custom_theme(color):
+def prepare_custom_theme(color, style='outline'):
     """Build a custom colour without changing active desktop settings."""
     with _THEME_BUILD_LOCK:
-        return create_theme(color)
+        return create_theme(color,style)
 
 
 def prepare_cursor_choice(data):
@@ -167,7 +206,7 @@ def prepare_cursor_choice(data):
     """
     size=max(16,min(128,int(data['size'])))
     with _THEME_BUILD_LOCK:
-        base=desktop_theme() if data['follow_theme'] else create_theme(data['color'])
+        base=create_theme(active_color(data),data['style'])
         return sized_theme(base,size,ICONS,
                            (ICONS,HOME/'.icons',Path('/usr/share/icons')))
 
@@ -184,44 +223,14 @@ def current_theme():
     except (OSError,subprocess.TimeoutExpired): pass
     return 'Adwaita'
 
-def is_generated(name):
-    return name.startswith('OptiMouse-')
-
-def desktop_theme():
-    # Environment variables are normally inherited from the login session,
-    # and are more useful for theme-following than GTK's last custom theme.
-    def available(value):
-        if not value or is_generated(value) or not re.fullmatch(r'[A-Za-z0-9._+-]{1,128}',value):
-            return False
-        for root in (HOME/'.local/share/icons',HOME/'.icons',Path('/usr/share/icons')):
-            if (root/value/'cursors').is_dir() or (root/value/'hyprcursors').is_dir():
-                return True
-        return False
-    for key in ('HYPRCURSOR_THEME','XCURSOR_THEME'):
-        value=os.environ.get(key,'')
-        if available(value): return value
-    if shutil.which('gsettings'):
-        result=run(['gsettings','get','org.gnome.desktop.interface','cursor-theme'])
-        value=result.stdout.strip().strip("'\"")
-        if available(value): return value
-    for value in ('Adwaita','default','Bibata-Modern-Classic'):
-        if available(value): return value
-    raise RuntimeError('No usable theme cursor was found to follow')
-
-
-def persist_cursor(theme,size,follow):
+def persist_cursor(theme,size):
     PERSIST.parent.mkdir(parents=True,exist_ok=True)
-    if follow:
-        # Leave theme choice to Omarchy; retain just the requested size.
-        lines=[f'hl.env("HYPRCURSOR_SIZE", "{size}")',
-               f'hl.env("XCURSOR_SIZE", "{size}")']
-    else:
-        if not re.fullmatch(r'[A-Za-z0-9_.+-]{1,128}',theme):
-            raise ValueError('Invalid cursor theme name')
-        lines=[f'hl.env("HYPRCURSOR_THEME", "{theme}")',
-               f'hl.env("XCURSOR_THEME", "{theme}")',
-               f'hl.env("HYPRCURSOR_SIZE", "{size}")',
-               f'hl.env("XCURSOR_SIZE", "{size}")']
+    if not re.fullmatch(r'[A-Za-z0-9_.+-]{1,128}',theme):
+        raise ValueError('Invalid cursor theme name')
+    lines=[f'hl.env("HYPRCURSOR_THEME", "{theme}")',
+           f'hl.env("XCURSOR_THEME", "{theme}")',
+           f'hl.env("HYPRCURSOR_SIZE", "{size}")',
+           f'hl.env("XCURSOR_SIZE", "{size}")']
     payload='-- OptiMouse cursor overrides; loaded by Omarchy toggles\n'+'\n'.join(lines)+'\n'
     fd,name=tempfile.mkstemp(prefix='.optimouse-',dir=PERSIST.parent)
     try:
@@ -290,19 +299,63 @@ def checked(command,label):
         raise RuntimeError(label+': '+(result.stderr.strip() or result.stdout.strip() or 'command failed'))
     return result
 
+@contextlib.contextmanager
+def apply_lock():
+    """Serialise Apply with theme changes, which run in their own process."""
+    APPLY_LOCK.parent.mkdir(parents=True,exist_ok=True)
+    with open(APPLY_LOCK,'w') as handle:
+        fcntl.flock(handle,fcntl.LOCK_EX)
+        yield
+
+def theme_changed():
+    """Recolour the pointer after an Omarchy theme switch (theme-set hook).
+
+    Settings and theme are read under the lock, so the last of several quick
+    switches always wins. Does nothing until settings have been applied once.
+    """
+    with apply_lock():
+        data=read_settings()
+        if not data['follow_theme'] or not PERSIST.exists(): return
+        # Already showing this colour, for example after re-applying a theme.
+        if data.get('active_color')==active_color(data): return
+        _apply(data)
+
+def toggle_style():
+    """Switch between filled and outlined (right-click on the bar widget)."""
+    with apply_lock():
+        data=read_settings()
+        _apply({**data,'style':'outline' if data['style']=='filled' else 'filled'})
+
+def place_widget():
+    """Put the widget on the bar if it isn't there; an existing one stays put.
+
+    Hiding needs no change to the bar: the widget hides itself, so it keeps
+    its place for when it is shown again.
+    """
+    try: layout=json.loads(SHELL_CONFIG.read_text())['bar']['layout']
+    except (OSError,ValueError,KeyError,TypeError): layout={}
+    if any(isinstance(entry,dict) and entry.get('id')==WIDGET_ID
+           for section in layout.values() for entry in section): return
+    checked(['omarchy','bar','put',WIDGET_ID],'Top bar widget')
+
 def apply(data):
     """Apply cursor settings; return phase durations for troubleshooting."""
+    with apply_lock():
+        return _apply(data)
+
+def _apply(data):
     phases={}
     checkpoint=time.monotonic()
     size=max(16,min(128,int(data['size'])))
-    follow=bool(data['follow_theme'])
+    # Resolve the colour once: the shake overlay reads it from the settings.
+    data={**data,'active_color':active_color(data)}
     theme,has_raster_size=prepare_cursor_choice(data)
     phases['theme']=time.monotonic()-checkpoint
     phases['resized']=float(has_raster_size)
     if not shutil.which('hyprctl'):
         raise RuntimeError('hyprctl is unavailable')
     checkpoint=time.monotonic()
-    persist_cursor(theme,size,follow)
+    persist_cursor(theme,size)
     phases['save']=time.monotonic()-checkpoint
     checkpoint=time.monotonic()
     checked(['hyprctl','setcursor',theme,str(size)],'Cursor apply')
@@ -346,22 +399,43 @@ def diagnostics():
             print(' '.join(command), 'exit',result.returncode)
             print(result.stdout[:900],result.stderr[:500])
         except Exception as error: print(str(error))
+    print('Omarchy theme accent:',theme_accent())
     print('Plugin path:',PLUGIN_DIR,'exists:',PLUGIN_DIR.exists())
     print('Overlay bridge active:',overlay_running())
     print('Toggle path:',PERSIST,'exists:',PERSIST.exists())
 
 
+def mix(rgb,other,amount):
+    """Blend amount (0-1) of rgb into other."""
+    return tuple(round(o+(c-o)*amount) for c,o in zip(rgb,other))
+
+def app_css(accent):
+    """The settings window's colours: shades of the theme accent on black."""
+    black,white=(0,0,0),(255,255,255)
+    rgb=tuple(int((accent or '#6EF4C0')[i:i+2],16) for i in (1,3,5))
+    # Light themes can have a dark accent, which would vanish on black.
+    while contrast_color(rgb)==white: rgb=mix(rgb,white,0.85)
+    shades={'accent':rgb,'on_accent':contrast_color(rgb),
+            'text':mix(rgb,white,0.12),'hint':mix(mix(rgb,white,0.25),black,0.72),
+            'card':mix(rgb,black,0.09),'card_border':mix(rgb,black,0.27),
+            'button':mix(rgb,black,0.17),'button_border':mix(rgb,black,0.36)}
+    css=CSS
+    for name,value in shades.items():
+        css=css.replace('@'+name+'@','#%02X%02X%02X'%value)
+    return css
+
 CSS='''
-window { background: #000000; color: #e7f5f0; }
-headerbar { background: #000000; border-bottom: 1px solid #21443c; }
-label { color: #e7f5f0; }
-button { background: #1a302b; color: #d7fdef; border: 1px solid #305a50; border-radius: 10px; padding: 10px; }
-button.suggested-action { background: #6ef4c0; color: #081610; font-weight: 700; }
-scale highlight { background: #6ef4c0; }
-switch:checked { background: #6ef4c0; }
-.card { background: #101a18; padding: 18px; border: 1px solid #27453c; border-radius: 12px; }
-.heading { font-size: 18px; font-weight: 700; color: #8cf8d1; }
-.hint { color: #a8c5ba; }
+window { background: #000000; color: @text@; }
+headerbar { background: #000000; border-bottom: 1px solid @card_border@; }
+label { color: @text@; }
+button { background: @button@; color: @text@; border: 1px solid @button_border@; border-radius: 10px; padding: 10px; }
+button.suggested-action { background: @accent@; }
+button.suggested-action label { color: @on_accent@; font-weight: 700; }
+scale highlight { background: @accent@; }
+check:checked, radio:checked { background: @accent@; border-color: @accent@; color: @on_accent@; }
+.card { background: @card@; padding: 18px; border: 1px solid @card_border@; border-radius: 12px; }
+.heading { font-size: 18px; font-weight: 700; color: @accent@; }
+.hint { color: @hint@; }
 '''
 
 def gui():
@@ -376,7 +450,7 @@ def gui():
     win.set_border_width(18)
     win.connect('destroy',Gtk.main_quit)
     provider=Gtk.CssProvider()
-    provider.load_from_data(CSS.encode())
+    provider.load_from_data(app_css(theme_accent()).encode())
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),provider,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     root=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12)
@@ -396,14 +470,22 @@ def gui():
     size.set_digits(0);size.set_value(initial['size'])
     size.set_value_pos(Gtk.PositionType.RIGHT)
     normal.pack_start(size,False,False,0)
-    follow=Gtk.CheckButton(label='Follow Omarchy desktop cursor style')
+    follow=Gtk.CheckButton(label='Follow Omarchy theme colour')
     follow.set_active(initial['follow_theme'])
     normal.pack_start(follow,False,False,0)
+    style_row=Gtk.Box(spacing=12)
+    style_row.pack_start(label('Pointer style'),False,False,0)
+    filled=Gtk.RadioButton.new_with_label(None,'Filled')
+    outlined=Gtk.RadioButton.new_with_label_from_widget(filled,'Outlined')
+    (filled if initial['style']=='filled' else outlined).set_active(True)
+    style_row.pack_start(filled,False,False,0)
+    style_row.pack_start(outlined,False,False,0)
+    normal.pack_start(style_row,False,False,0)
     color_row=Gtk.Box(spacing=12)
     # Gtk.ColorButton creates its own popup, which has been positioned at the
     # desktop's top-left on this Hyprland setup. Use a regular button and an
     # explicitly parented, modal chooser dialog instead.
-    colour_state={'rgba':Gdk.RGBA()}
+    colour_state={'rgba':Gdk.RGBA(),'accent':theme_accent()}
     colour_state['rgba'].parse(initial['color'])
     chooser=Gtk.Button()
     chooser.set_tooltip_text('Choose pointer colour')
@@ -416,10 +498,14 @@ def gui():
 
     def draw_swatch(widget,cr):
         allocation=widget.get_allocation()
-        cr.set_source_rgb(0.15,0.20,0.18)
+        cr.set_source_rgb(0.2,0.2,0.2)
         cr.rectangle(0,0,allocation.width,allocation.height)
         cr.fill()
-        Gdk.cairo_set_source_rgba(cr,colour_state['rgba'])
+        shown=colour_state['rgba']
+        if follow.get_active() and colour_state['accent']:
+            shown=Gdk.RGBA()
+            shown.parse(colour_state['accent'])
+        Gdk.cairo_set_source_rgba(cr,shown)
         cr.rectangle(2,2,max(0,allocation.width-4),max(0,allocation.height-4))
         cr.fill()
         return False
@@ -444,15 +530,19 @@ def gui():
 
     chooser.connect('clicked',choose_colour)
     color_row.pack_start(chooser,False,False,0)
-    color_row.pack_start(label('Pointer colour / enlarged pointer outline'),True,True,0)
+    color_row.pack_start(label('Pointer colour'),True,True,0)
     normal.pack_start(color_row,False,False,0)
     color_hint=label('', 'hint')
     normal.pack_start(color_hint,False,False,0)
     def sync_color(*_):
+        following=follow.get_active()
+        accent=colour_state['accent']
+        chooser.set_sensitive(not following)
+        swatch.queue_draw()
         color_hint.set_text(
-            'Following Omarchy theme: this colour changes the shake pointer outline only.'
-            if follow.get_active() else
-            'Custom mode: this colour controls the normal pointer and shake outline.')
+            'Using your chosen colour for the normal and shake pointers.' if not following
+            else 'Using the Omarchy theme accent, '+accent+'. It updates when the theme changes.'
+            if accent else 'Omarchy theme colour not found; using your chosen colour.')
     follow.connect('toggled',sync_color)
     sync_color()
     preparation=label('Cursor artwork: not prepared', 'hint')
@@ -464,6 +554,9 @@ def gui():
         c=colour_state['rgba']
         return '#%02X%02X%02X'%(round(c.red*255),round(c.green*255),round(c.blue*255))
 
+    def staged_style():
+        return 'filled' if filled.get_active() else 'outline'
+
     def queue_colour_preload(*_):
         # Debounce the size slider while dragging; the most recent request
         # wins. Preparation builds files but never calls hyprctl or gsettings.
@@ -474,6 +567,7 @@ def gui():
             preloader['timer']=None
         options={'size':int(size.get_value()),
                  'follow_theme':bool(follow.get_active()),
+                 'style':staged_style(),
                  'color':staged_colour()}
         preparation.set_text('Preparing '+str(options['size'])+' px cursor artwork…')
 
@@ -508,6 +602,46 @@ def gui():
 
     follow.connect('toggled',queue_colour_preload)
     size.connect('value-changed',queue_colour_preload)
+    # One of the two radio buttons toggles on whenever the other goes off.
+    filled.connect('toggled',queue_colour_preload)
+
+    saved={'style':initial['style']}
+
+    def refresh_style():
+        # The bar widget can switch the style while this window is open.
+        style=read_settings()['style']
+        if style!=saved['style']:
+            saved['style']=style
+            (filled if style=='filled' else outlined).set_active(True)
+        return True
+
+    GLib.timeout_add_seconds(1,refresh_style)
+
+    def refresh_accent():
+        # Keep the swatch right when the theme changes while this is open.
+        accent=theme_accent()
+        if accent!=colour_state['accent']:
+            colour_state['accent']=accent
+            provider.load_from_data(app_css(accent).encode())
+            sync_color()
+            if follow.get_active(): queue_colour_preload()
+        return True
+
+    GLib.timeout_add_seconds(3,refresh_accent)
+
+    program=Path(__file__).resolve()
+    started_version=program.stat().st_mtime_ns
+
+    def restart_if_updated():
+        # A window left open across an update would apply settings the old way
+        # and undo the new version's. Wait for the files to settle first.
+        try: modified=program.stat().st_mtime_ns
+        except OSError: return True
+        if modified!=started_version and time.time_ns()-program.stat().st_ctime_ns>3e9:
+            os.execv(sys.executable,[sys.executable,str(program)])
+        return True
+
+    GLib.timeout_add_seconds(2,restart_if_updated)
 
     shake_card=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
     shake_card.get_style_context().add_class('card')
@@ -532,6 +666,13 @@ def gui():
     preview=Gtk.Button(label='Preview enlarged pointer')
     shake_card.pack_start(preview,False,False,0)
 
+    bar_card=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
+    bar_card.get_style_context().add_class('card')
+    root.pack_start(bar_card,False,False,0)
+    bar_widget=Gtk.CheckButton(label='Show OptiMouse in the top bar')
+    bar_widget.set_active(initial['bar_widget'])
+    bar_card.pack_start(bar_widget,False,False,0)
+
     status=label('Ready. Use Apply settings to save cursor preferences.','hint')
     status.set_line_wrap(True)
     # Prevent long GTK labels from asking for a window wider than the screen.
@@ -553,11 +694,10 @@ def gui():
     root.pack_end(breakdown,False,False,3)
 
     def collect():
-        c=colour_state['rgba']
-        color='#%02X%02X%02X'%(round(c.red*255),round(c.green*255),round(c.blue*255))
-        return {**read_settings(),'size':int(size.get_value()),'color':color,
-                'follow_theme':follow.get_active(),'shake':shake.get_active(),
+        return {**read_settings(),'size':int(size.get_value()),'color':staged_colour(),
+                'follow_theme':follow.get_active(),'style':staged_style(),'shake':shake.get_active(),
                 'shake_max':int(shake_max.get_value()),
+                'bar_widget':bar_widget.get_active(),
                 'sensitivity':levels[max(0,sensitivity.get_active())]}
 
     def apply_clicked(*_):
@@ -586,6 +726,7 @@ def gui():
             phases={}
             try:
                 theme,refreshed,phases=apply(options)
+                if options['bar_widget']: place_widget()
                 message=f'Applied {options["size"]} px nominal cursor setting.'
                 if phases.get('resized'):
                     drawn=cursor_visible_height(theme,options['size'],ICONS)
@@ -615,6 +756,9 @@ def gui():
             status.set_text('Shake overlay is not running. Run: omarchy restart shell — then try Preview again.')
             return
         options=collect()
+        options['active_color']=active_color(options)
+        # Previewing the pointer shouldn't show or hide the bar widget.
+        options['bar_widget']=read_settings()['bar_widget']
         options['preview_token']=str(time.time_ns())
         try:
             write_settings(options)
@@ -625,6 +769,8 @@ def gui():
     def reset_clicked(*_):
         size.set_value(DEFAULT['size'])
         follow.set_active(DEFAULT['follow_theme'])
+        outlined.set_active(True)
+        bar_widget.set_active(DEFAULT['bar_widget'])
         shake.set_active(DEFAULT['shake'])
         shake_max.set_value(DEFAULT['shake_max'])
         sensitivity.set_active(1)
@@ -646,4 +792,6 @@ if __name__=='__main__':
     elif len(sys.argv)>1 and sys.argv[1]=='--diagnose': diagnostics()
     elif len(sys.argv)>1 and sys.argv[1]=='--apply':
         print('Applied cursor theme:',apply(read_settings()))
+    elif len(sys.argv)>1 and sys.argv[1]=='--theme-changed': theme_changed()
+    elif len(sys.argv)>1 and sys.argv[1]=='--toggle-style': toggle_style()
     else: gui()

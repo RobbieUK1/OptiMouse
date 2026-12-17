@@ -13,7 +13,7 @@ jobs:
         run: python3 -m py_compile optimouse.py cursor_resizer.py plugin/cursor-bridge.py
       - name: Verify application version and standalone timing label
         run: |
-          python3 optimouse.py --version | grep -x 'OptiMouse 0.2.8'
+          python3 optimouse.py --version | grep -x 'OptiMouse 0.3.0'
           python3 - <<'PY'
           from pathlib import Path
           source=Path('optimouse.py').read_text()
@@ -24,7 +24,7 @@ jobs:
           assert "source_signature(" in source
           assert "memoryview(data)[start:stop].cast('I')" in source
           assert "if sys.byteorder=='little':" in source
-          assert "def prepare_custom_theme(color):" in source
+          assert "def prepare_custom_theme(color, style='outline'):" in source
           assert "threading.Lock()" in source
           assert "queue_colour_preload()" in source
           assert "sync_gtk_cursor_settings(theme,size)" in source
@@ -48,9 +48,12 @@ jobs:
       - name: Test optimized colour, preparation races and GTK settings
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Validate installer
-        run: bash -n install.sh
+        run: bash -n install.sh && bash -n hooks/optimouse
       - name: Validate plugin manifest
-        run: python3 -m json.tool plugin/manifest.json
+        run: |
+          python3 -m json.tool plugin/manifest.json
+          python3 -m json.tool widget/manifest.json
+          python3 -m json.tool widget/i18n/en.json
       - name: Check expected service wiring
         run: |
           python3 - <<'PY'
@@ -60,16 +63,18 @@ jobs:
           assert manifest["entryPoints"]["service"]=="Service.qml"
           assert manifest["id"]=="io.github.robbieuk1.optimouse-shake"
           service=Path("plugin/Service.qml").read_text()
-          for required in ('settings.json','preview_token','shake_max','follow_theme','CursorArrow','cursor hide'):
+          for required in ('settings.json','preview_token','shake_max','active_color','pointerStyle','CursorArrow','cursor hide'):
               assert required in service, required
           assert "omarchroma" not in Path("optimouse.py").read_text().lower()
           installer=Path("install.sh").read_text()
           assert 'install -m644 "$STAGING/cursor_resizer.py" "$APP/cursor_resizer.py"' in installer
+          assert 'omarchy hook install theme-set "$STAGING/optimouse"' in installer
+          assert "--theme-changed" in Path("hooks/optimouse").read_text()
           assert 'omarchy plugin enable "$PLUGIN_ID"' in installer
           assert 'omarchy plugin enable "$PLUGIN_ID" --yes' not in installer
           assert 'omarchy plugin list --json' in installer
           assert '.enabled == true' in installer
-          assert "cursorStroke = root.selectedColor" in service
+          assert '"filled" ? partner : root.selectedColor' in service
           assert "root.cursorStroke = parts[2]" not in service
           assert "interval: 100" in service
           assert "interval: 500" not in service
@@ -109,7 +114,7 @@ jobs:
               save=stack.enter_context(patch.object(app,"write_settings"))
               result=app.apply(opts)
               assert result[:2]==("OptiMouse-Sized-OptiMouse-71FACC-48",False)
-              assert save.call_args.args[0]==opts
+              assert save.call_args.args[0]=={**opts,"active_color":"#71FACC"}
           # A previously generated colour should reuse its complete theme.
           from tempfile import TemporaryDirectory
           with TemporaryDirectory() as temp:
@@ -120,7 +125,7 @@ jobs:
               target=Path(temp)/"icons"
               target.mkdir()
               with patch.object(app,"ICONS",target), patch.object(app,"base_theme",return_value=source):
-                  with patch.object(app,"tint_xcursor",side_effect=lambda raw,rgb: b"tinted:"+raw) as tint:
+                  with patch.object(app,"tint_xcursor",side_effect=lambda raw,rgb,style: b"tinted:"+raw) as tint:
                       assert app.create_theme("#AABBCC")=="OptiMouse-AABBCC"
                       assert (target/"OptiMouse-AABBCC"/"cursors"/"left_ptr").read_bytes()==b"tinted:base-data"
                       assert tint.call_count==1
