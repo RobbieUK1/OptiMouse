@@ -45,13 +45,14 @@ An open OptiMouse window restarts itself after an update.
 
 ### From version 0.3.0 or earlier
 
-Those versions were installed by a script. Remove their files first, then install as above. Your settings are kept.
+Those versions were installed by a script. Remove their files and restart the shell first, then install as above. Your settings are kept.
 
 ```bash
 omarchy plugin disable io.github.robbieuk1.optimouse-shake
 omarchy plugin disable io.github.robbieuk1.optimouse
 rm -f ~/.config/omarchy/plugins/io.github.robbieuk1.optimouse{,-shake}
 rm -rf ~/.local/share/optimouse ~/.local/share/applications/optimouse.desktop
+omarchy restart shell
 ```
 
 ## Remove
