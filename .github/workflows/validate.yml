@@ -13,7 +13,7 @@ jobs:
         run: python3 -m py_compile optimouse.py cursor_resizer.py cursor-bridge.py
       - name: Verify application version and standalone timing label
         run: |
-          python3 optimouse.py --version | grep -x 'OptiMouse 0.4.0'
+          python3 optimouse.py --version | grep -x 'OptiMouse 0.4.1'
           python3 - <<'PY'
           from pathlib import Path
           source=Path('optimouse.py').read_text()

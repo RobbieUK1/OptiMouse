@@ -22,6 +22,10 @@ import sys
 import time
 from pathlib import Path
 
+# The Omarchy shell reloads a plugin whenever a file in its folder changes.
+sys.dont_write_bytecode = True
+from cursor_resizer import _frames, read_cursor
+
 STATE_DIR = Path.home() / '.local/state/optimouse'
 PID_FILE = STATE_DIR / 'bridge.pid'
 
@@ -35,7 +39,8 @@ COMMANDS = {
 }
 
 COLOR_COMMAND = "colors"
-IMAGE_TYPE = 0xFFFD0002  # Xcursor image chunk
+MAX_SAMPLE_PIXELS = 512 * 512  # decoded while the pointer waits
+MAX_INDEX_BYTES = 64 * 1024
 ARROW_NAMES = ("left_ptr", "default", "top_left_arrow", "arrow")
 
 
@@ -85,47 +90,44 @@ def theme_name():
 def inherited_themes(name):
     for directory in icon_dirs():
         try:
-            with open(os.path.join(directory, name, "index.theme"),
-                      encoding="utf-8", errors="replace") as file:
-                for line in file:
-                    key, _, value = line.partition("=")
-                    if key.strip() == "Inherits":
-                        return [theme.strip() for theme in value.split(",") if theme.strip()]
+            index = read_cursor(os.path.join(directory, name, "index.theme"),
+                                MAX_INDEX_BYTES)
         except OSError:
             continue
+        for line in (index or b"").decode(errors="replace").splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() == "Inherits":
+                return [theme.strip() for theme in value.split(",") if theme.strip()]
     return []
 
 
-def cursor_file(name, seen=()):
-    for directory in icon_dirs():
-        for arrow in ARROW_NAMES:
-            path = os.path.join(directory, name, "cursors", arrow)
-            if os.path.isfile(path):
-                return os.path.realpath(path)
-    if name not in seen:
-        for inherited in inherited_themes(name):
-            path = cursor_file(inherited, seen + (name,))
-            if path:
-                return path
+def cursor_file(name):
+    """Find the arrow in a theme or, depth first, in the ones it inherits."""
+    seen = set()
+    waiting = [name]
+    while waiting:
+        name = waiting.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for directory in icon_dirs():
+            for arrow in ARROW_NAMES:
+                path = os.path.join(directory, name, "cursors", arrow)
+                if os.path.isfile(path):
+                    return os.path.realpath(path)
+        waiting.extend(reversed(inherited_themes(name)))
     return None
 
 
-def arrow_images(path):
-    with open(path, "rb") as file:
-        data = file.read()
-    magic, header, _, count = struct.unpack_from("<4I", data, 0)
-    if magic != 0x72756358:  # "Xcur"
-        return []
-    images = []
-    for index in range(count):
-        kind, _, position = struct.unpack_from("<3I", data, header + index * 12)
-        if kind != IMAGE_TYPE:
-            continue
-        header_size, _, _, _, width, height, _, _, _ = struct.unpack_from(
-            "<9I", data, position)
-        pixels = struct.unpack_from("<%dI" % (width * height), data, position + header_size)
-        images.append((width * height, pixels))
-    return images
+def arrow_pixels(path):
+    """Decode only the largest arrow image that is a reasonable size."""
+    frames = [(width * height, pixels) for _, width, height, _, _, _, pixels
+              in _frames(read_cursor(path) or b"")
+              if width * height <= MAX_SAMPLE_PIXELS]
+    if not frames:
+        return ()
+    size, pixels = max(frames, key=lambda frame: frame[0])
+    return struct.unpack("<%dI" % size, pixels)
 
 
 # The two most common opaque colors of the arrow are its fill and its outline,
@@ -136,12 +138,9 @@ def cursor_colors():
     if not path:
         return None
     try:
-        images = arrow_images(path)
-    except (OSError, struct.error):
+        pixels = arrow_pixels(path)
+    except OSError:
         return None
-    if not images:
-        return None
-    _, pixels = max(images)
     counts = collections.Counter(
         (pixel >> 16 & 255, pixel >> 8 & 255, pixel & 255)
         for pixel in pixels if pixel >> 24 > 200)

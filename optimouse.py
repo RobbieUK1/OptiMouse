@@ -4,6 +4,7 @@ import contextlib, fcntl, hashlib, json, os, re, shutil, struct, subprocess, sys
 # The Omarchy shell reloads a plugin whenever a file in its folder changes.
 sys.dont_write_bytecode=True
 from cursor_resizer import sized_theme, cursor_visible_height
+from cursor_resizer import claim_theme, convert_cursors, is_complete, is_generated_theme
 from pathlib import Path
 
 HOME=Path.home()
@@ -20,10 +21,37 @@ SHELL_CONFIG=HOME/'.config/omarchy/shell.json'
 BRIDGE_PID=HOME/'.local/state/optimouse/bridge.pid'
 APPLY_LOCK=HOME/'.local/state/optimouse/apply.lock'
 THEME_COLORS=HOME/'.local/state/omarchy/current/theme/colors.toml'
-APP_VERSION='0.4.0'
+APP_VERSION='0.4.1'
 APP_ICONS={'gilded':'Gilded','mint':'Mint','kinetic':'Kinetic'}
 DEFAULT={'size':32,'color':'#71FACC','follow_theme':True,'style':'outline','shake':False,'shake_scale':2.2,'shake_max':160,'sensitivity':2.5,'bar_widget':True,
          'icon':'gilded','bar_app_icon':False}
+
+# A line that each file OptiMouse writes outside its own folders contains. One
+# without it belongs to someone else, and is neither overwritten nor deleted.
+HOOK_MARKER='# OptiMouse theme-set hook: recolour the pointer when the Omarchy theme changes.'
+DESKTOP_MARKER='StartupWMClass='+PLUGIN_ID
+PERSIST_MARKER='-- OptiMouse cursor overrides; loaded by Omarchy toggles'
+
+def is_ours(path,marker):
+    """Whether OptiMouse wrote this file. It never makes links, so those aren't."""
+    if path.is_symlink() or not path.is_file(): return False
+    try:
+        with open(path,'rb') as handle: return marker.encode() in handle.read(4096).splitlines()
+    except OSError: return False
+
+def is_available(path,marker):
+    return not os.path.lexists(path) or is_ours(path,marker)
+
+def replace_file(path,text,mode=0o644):
+    """Write a whole file in one step. A link at path is replaced, not followed."""
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(prefix='.optimouse-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w') as handle: handle.write(text)
+        os.chmod(name,mode)
+        os.replace(name,path)
+    finally:
+        if os.path.exists(name): os.unlink(name)
 
 def run(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=8, **kwargs)
@@ -92,6 +120,9 @@ def filled_pixel(b,g,r,a,rgb):
     return tuple(min(a,round(a/255*(fill*body+edge*light)))
                  for fill,edge in reversed(list(zip(rgb,contrast_color(rgb)))))
 
+# Plenty for real artwork, but photo-like images can't fill the memory.
+MAX_PALETTE=65536
+
 def tint_xcursor(raw, rgb, style='outline'):
     """Recolour a cursor while retaining shadows, antialiasing and animations."""
     recolour=filled_pixel if style=='filled' else outline_pixel
@@ -99,6 +130,9 @@ def tint_xcursor(raw, rgb, style='outline'):
     if len(data)<16 or data[:4]!=b'Xcur': return raw
     _,_,n=struct.unpack_from('<III',data,4)
     if n>10000: return raw
+    # Images that don't overlap can't hold more pixels than the file does, so
+    # a file that lists one image many times is left alone.
+    remaining=len(data)//4
     # Cursor artwork reuses a small palette of opaque/antialiased RGB values.
     # Cache each recolour once instead of recalculating luminance and mixing
     # three channels for every pixel in every animation frame.
@@ -112,6 +146,8 @@ def tint_xcursor(raw, rgb, style='outline'):
         if chunk_typ!=typ or width*height>4_000_000: continue
         start=pos+header
         if header<36 or start+width*height*4>len(data): continue
+        remaining-=width*height
+        if remaining<0: return raw
         stop=start+width*height*4
         if sys.byteorder=='little':
             # On Omarchy's x86-64 machines, a 32-bit memoryview allows one
@@ -127,7 +163,7 @@ def tint_xcursor(raw, rgb, style='outline'):
                     b,g,r=value & 255,(value >> 8) & 255,(value >> 16) & 255
                     b,g,r=recolour(b,g,r,value >> 24,rgb)
                     tinted=(value & 0xff000000) | b | (g << 8) | (r << 16)
-                    palette[value]=tinted
+                    if len(palette)<MAX_PALETTE: palette[value]=tinted
                 pixels[index]=tinted
             pixels.release()
         else:
@@ -141,7 +177,7 @@ def tint_xcursor(raw, rgb, style='outline'):
                 tinted=palette.get(key)
                 if tinted is None:
                     tinted=recolour(*key,rgb)
-                    palette[key]=tinted
+                    if len(palette)<MAX_PALETTE: palette[key]=tinted
                 data[j],data[j+1],data[j+2]=tinted
     return bytes(data)
 
@@ -168,29 +204,16 @@ def create_theme(color, style='outline'):
         if (meta.get('version')==1 and meta.get('source')==str(source)
                 and meta.get('signature')==signature
                 and dst.is_dir() and (target/'index.theme').is_file()
-                and all((dst/entry.name).exists() or (dst/entry.name).is_symlink()
-                        for entry in source.iterdir())):
+                and is_complete(source,dst,meta.get('skipped',()))):
             return target.name
     except (OSError,ValueError,TypeError,AttributeError):
         pass
 
-    dst.mkdir(parents=True, exist_ok=True)
-    # Invalidate an old stamp before modifying files. A failed generation must
-    # never look complete to a future Apply.
-    stamp.unlink(missing_ok=True)
+    claim_theme(target,stamp,'[Icon Theme]\nName=OptiMouse Custom\nComment=Cursor palette generated by OptiMouse\nInherits=Adwaita\n')
     rgb=tuple(int(color[i:i+2],16) for i in (1,3,5))
-    for entry in source.iterdir():
-        output=dst/entry.name
-        if output.exists() or output.is_symlink(): output.unlink()
-        if entry.is_symlink():
-            link=os.readlink(entry)
-            if not os.path.isabs(link): output.symlink_to(link)
-            else:
-                try: output.write_bytes(tint_xcursor(entry.resolve().read_bytes(),rgb,style))
-                except OSError: pass
-        elif entry.is_file(): output.write_bytes(tint_xcursor(entry.read_bytes(),rgb,style))
-    (target/'index.theme').write_text('[Icon Theme]\nName=OptiMouse Custom\nComment=Cursor palette generated by OptiMouse\nInherits=Adwaita\n')
-    stamp.write_text(json.dumps({'version':1,'source':str(source),'signature':signature})+'\n')
+    skipped=convert_cursors(source,dst,lambda raw: tint_xcursor(raw,rgb,style))
+    stamp.write_text(json.dumps({'version':1,'source':str(source),'signature':signature,
+                                 'skipped':skipped})+'\n')
     return target.name
 
 
@@ -228,20 +251,15 @@ def current_theme():
     return 'Adwaita'
 
 def persist_cursor(theme,size):
-    PERSIST.parent.mkdir(parents=True,exist_ok=True)
     if not re.fullmatch(r'[A-Za-z0-9_.+-]{1,128}',theme):
         raise ValueError('Invalid cursor theme name')
     lines=[f'hl.env("HYPRCURSOR_THEME", "{theme}")',
            f'hl.env("XCURSOR_THEME", "{theme}")',
            f'hl.env("HYPRCURSOR_SIZE", "{size}")',
            f'hl.env("XCURSOR_SIZE", "{size}")']
-    payload='-- OptiMouse cursor overrides; loaded by Omarchy toggles\n'+'\n'.join(lines)+'\n'
-    fd,name=tempfile.mkstemp(prefix='.optimouse-',dir=PERSIST.parent)
-    try:
-        with os.fdopen(fd,'w') as handle: handle.write(payload)
-        os.replace(name,PERSIST)
-    finally:
-        if os.path.exists(name): os.unlink(name)
+    if not is_available(PERSIST,PERSIST_MARKER):
+        raise RuntimeError(f'{PERSIST} was not made by OptiMouse. Move it and try again.')
+    replace_file(PERSIST,'\n'.join([PERSIST_MARKER,*lines])+'\n')
 
 def update_gtk_settings_ini(content,theme,size):
     """Update only GTK cursor keys, preserving unrelated settings and sections."""
@@ -275,6 +293,14 @@ def update_gtk_settings_ini(content,theme,size):
         output.extend(updates)
     return '\n'.join(output)+'\n'
 
+def replace_gtk_settings(path,text):
+    """Save a GTK settings.ini, keeping its permissions and any link to it.
+
+    These are the user's own files, and dotfile managers often link them.
+    """
+    path=path.resolve()
+    replace_file(path,text,path.stat().st_mode&0o777 if path.exists() else 0o644)
+
 def sync_gtk_cursor_settings(theme,size):
     """Synchronise GTK3/GTK4 cursor settings without rewriting other options.
 
@@ -287,15 +313,7 @@ def sync_gtk_cursor_settings(theme,size):
         updated=update_gtk_settings_ini(original,theme,size)
         if updated==original:
             continue
-        path.parent.mkdir(parents=True,exist_ok=True)
-        fd,temp_path=tempfile.mkstemp(prefix='.optimouse-gtk-',dir=path.parent)
-        try:
-            with os.fdopen(fd,'w') as handle:
-                handle.write(updated)
-            os.replace(temp_path,path)
-        finally:
-            if os.path.exists(temp_path):
-                os.unlink(temp_path)
+        replace_gtk_settings(path,updated)
 
 def checked(command,label):
     result=run(command)
@@ -319,7 +337,7 @@ def theme_changed():
     """
     with apply_lock():
         data=read_settings()
-        if not data['follow_theme'] or not PERSIST.exists(): return
+        if not data['follow_theme'] or not is_ours(PERSIST,PERSIST_MARKER): return
         # Already showing this colour, for example after re-applying a theme.
         if data.get('active_color')==active_color(data): return
         _apply(data)
@@ -345,16 +363,13 @@ def place_widget():
 def icon_path(name):
     return PLUGIN_DIR/'icons'/((name if name in APP_ICONS else DEFAULT['icon'])+'.png')
 
-def write_if_changed(path,text,mode=0o644):
-    if path.is_file() and path.read_text()==text: return
-    path.parent.mkdir(parents=True,exist_ok=True)
-    path.write_text(text)
-    path.chmod(mode)
-
 def integrate(data):
-    """Add the app launcher entry and the hook that follows theme changes."""
-    write_if_changed(HOOK,(PLUGIN_DIR/'hooks/optimouse').read_text(),0o755)
-    write_if_changed(DESKTOP,f'''[Desktop Entry]
+    """Add the app launcher entry and the hook that follows theme changes.
+
+    Returns the paths left alone because something else already uses them.
+    """
+    hook=(PLUGIN_DIR/'hooks/optimouse').read_text()
+    launcher=f'''[Desktop Entry]
 Type=Application
 Name=OptiMouse
 Comment=Pointer colour, size and shake to find for Omarchy
@@ -364,23 +379,39 @@ Terminal=false
 Categories=Settings;Accessibility;
 StartupNotify=true
 StartupWMClass={PLUGIN_ID}
-''')
+'''
+    kept=[]
+    for path,marker,text,mode in ((HOOK,HOOK_MARKER,hook,0o755),
+                                  (DESKTOP,DESKTOP_MARKER,launcher,0o644)):
+        if not is_available(path,marker): kept.append(path)
+        elif not path.exists() or path.read_text()!=text: replace_file(path,text,mode)
+    return kept
+
+def kept_message(kept):
+    return ''.join(f' Left {path} alone: OptiMouse did not create it.' for path in kept)
 
 def uninstall():
     """Undo everything OptiMouse set up outside its plugin folder."""
-    for path in (HOOK,DESKTOP,PERSIST,SETTINGS,APPLY_LOCK,APPLY_LOCK.with_name('theme-change.log')):
+    kept=[]
+    for path,marker in ((HOOK,HOOK_MARKER),(DESKTOP,DESKTOP_MARKER),(PERSIST,PERSIST_MARKER)):
+        if is_available(path,marker): path.unlink(missing_ok=True)
+        else: kept.append(path)
+    for path in (SETTINGS,APPLY_LOCK,APPLY_LOCK.with_name('theme-change.log')):
         path.unlink(missing_ok=True)
     for version in ('gtk-3.0','gtk-4.0'):
         path=HOME/'.config'/version/'settings.ini'
         content=path.read_text() if path.exists() else ''
         if 'gtk-cursor-theme-name=OptiMouse-' in content:
-            path.write_text(''.join(line for line in content.splitlines(True)
-                                    if not line.startswith('gtk-cursor-theme-')))
+            replace_gtk_settings(path,''.join(line for line in content.splitlines(True)
+                                              if not line.startswith('gtk-cursor-theme-')))
     for key in ('cursor-theme','cursor-size'):
         run(['gsettings','reset','org.gnome.desktop.interface',key])
     # Omarchy's own cursor size, from its Hyprland environment defaults.
     run(['hyprctl','setcursor','Adwaita','24'])
-    for theme in ICONS.glob('OptiMouse-*'): shutil.rmtree(theme)
+    for theme in ICONS.glob('OptiMouse-*'):
+        if is_generated_theme(theme): shutil.rmtree(theme)
+        else: kept.append(theme)
+    for path in kept: print('Kept, because OptiMouse did not create it:',path)
 
 def apply(data):
     """Apply cursor settings; return phase durations for troubleshooting."""
@@ -806,7 +837,7 @@ def gui():
             phases={}
             try:
                 theme,refreshed,phases=apply(options)
-                integrate(options)
+                kept=integrate(options)
                 if options['bar_widget']: place_widget()
                 message=f'Applied {options["size"]} px nominal cursor setting.'
                 if phases.get('resized'):
@@ -821,6 +852,7 @@ def gui():
                     message+=' Overlay unavailable for refresh.'
                 if not overlay_running():
                     message+=' Shake overlay not running.'
+                message+=kept_message(kept)
             except Exception as error:
                 message='Unable to apply: '+str(error)
             GLib.idle_add(finish,message,time.monotonic()-started,phases)
@@ -871,7 +903,7 @@ if __name__=='__main__':
     elif len(sys.argv)>1 and sys.argv[1]=='--diagnose': diagnostics()
     elif len(sys.argv)>1 and sys.argv[1]=='--apply':
         print('Applied cursor theme:',apply(read_settings()))
-        integrate(read_settings())
+        print(kept_message(integrate(read_settings())).strip() or 'Launcher and theme hook are in place.')
     elif len(sys.argv)>1 and sys.argv[1]=='--uninstall': uninstall()
     elif len(sys.argv)>1 and sys.argv[1]=='--theme-changed': theme_changed()
     elif len(sys.argv)>1 and sys.argv[1]=='--toggle-style': toggle_style()

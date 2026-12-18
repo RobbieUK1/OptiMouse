@@ -49,7 +49,7 @@ class ThemeColourTests(unittest.TestCase):
              patch.object(app,"theme_accent",return_value="#D9AF5B"), \
              patch.object(app,"read_settings",return_value={**app.DEFAULT,**settings}), \
              patch.object(app,"_apply") as apply:
-            if applied: app.PERSIST.touch()
+            if applied: app.PERSIST.write_text(app.PERSIST_MARKER+"\n")
             app.theme_changed()
             return apply.called
 
@@ -96,6 +96,7 @@ class IntegrationTests(unittest.TestCase):
             gtk.write_text("[Settings]\ngtk-theme-name=X\ngtk-cursor-theme-name=OptiMouse-A\ngtk-cursor-theme-size=64\n")
             theme=home/"icons/OptiMouse-A"
             theme.mkdir(parents=True)
+            (theme/"index.theme").write_text("[Icon Theme]\nName=OptiMouse Custom\n")
             (home/"icons/Other").mkdir()
             with patch.multiple(app,HOME=home,HOOK=home/"hooks/optimouse",DESKTOP=home/"apps/o.desktop",
                                 PERSIST=home/"p.lua",SETTINGS=home/"s.json",APPLY_LOCK=home/"lock",

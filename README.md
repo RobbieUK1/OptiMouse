@@ -1,6 +1,6 @@
 # OptiMouse for Omarchy
 
-## ⬇️ Install OptiMouse — version 0.4.0
+## ⬇️ Install OptiMouse — version 0.4.1
 
 ```bash
 omarchy plugin add https://github.com/RobbieUK1/OptiMouse.git --enable
@@ -71,10 +71,12 @@ Installing only adds the plugin folder. Pressing **Apply settings** writes these
 - `~/.config/optimouse/settings.json`: your OptiMouse settings
 - `~/.local/share/icons/OptiMouse-*`: the cursor themes it draws; the original theme is not changed
 - `~/.local/state/omarchy/toggles/hypr/zz-optimouse.lua`: the cursor theme and size for your next login
-- The cursor theme and size in GSettings and in the GTK 3 and GTK 4 `settings.ini`; other settings there are left alone
+- The cursor theme and size in GSettings and in the GTK 3 and GTK 4 `settings.ini`; other settings there are left alone, and a linked file stays linked
 - `~/.config/omarchy/hooks/theme-set.d/optimouse`: recolours the pointer when the theme changes
 - `~/.local/share/applications/io.github.robbieuk1.optimouse.desktop`: the app launcher entry
 - `~/.local/state/optimouse/`: a process id, a lock and a log
+
+If another program or your own setup already has a file at one of these paths, OptiMouse leaves it alone, both when applying and when removing, and tells you which one.
 
 OptiMouse makes no network connections and needs no administrator rights. To notice a shake, the plugin reads the pointer's position from Hyprland's local socket while it is enabled; it stores none of it.
 
@@ -87,6 +89,8 @@ Python 3, GTK 3 and `python-gobject`, all part of a standard Omarchy install. It
 ```bash
 ~/.config/omarchy/plugins/io.github.robbieuk1.optimouse/optimouse.py --diagnose
 ```
+
+OptiMouse skips cursor files over 32 MB and stops reading a theme after 128 MB. Pointers it skips keep their original artwork.
 
 If the preview doesn't animate, check that the plugin is enabled with `omarchy plugin list`, then run `omarchy restart shell`. If another tool also sets the cursor, the last one to do so wins.
 

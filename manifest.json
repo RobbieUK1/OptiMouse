@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.robbieuk1.optimouse",
   "name": "OptiMouse",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "RobbieUK1",
   "license": "MIT",
   "description": "Pointer size, colour and style that follow your Omarchy theme, with shake to find",
